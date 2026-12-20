@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Kamera Langsung ke Drive</title>
   <style>
     * {
@@ -10,19 +10,24 @@
       margin: 0;
       padding: 0;
     }
+    html, body {
+      height: 100%;
+    }
     body {
       background-color: #000;
       color: #fff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      /* dvh = tinggi layar yang terlihat (tidak tertutup bilah alamat browser) */
       height: 100vh;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
       overflow: hidden;
     }
     #video-container {
       position: relative;
       flex: 1;
+      min-height: 0;
       width: 100%;
       display: flex;
       align-items: center;
@@ -44,17 +49,45 @@
       display: none;
       text-align: center;
       z-index: 10;
+      max-width: 90%;
     }
     #controls {
-      height: 130px;
+      flex-shrink: 0;
       background-color: #111;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
+      gap: 12px;
+      padding: 12px 16px;
+      /* Ruang ekstra di bawah agar tombol naik & tidak terpotong */
+      padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    }
+    #res-toggle {
+      display: flex;
+      background: #2a2a2a;
+      border-radius: 20px;
+      padding: 3px;
+      font-size: 13px;
+    }
+    #res-toggle button {
+      background: transparent;
+      color: #bbb;
+      border: none;
+      padding: 7px 16px;
+      border-radius: 17px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    #res-toggle button.active {
+      background: #fff;
+      color: #000;
+      font-weight: 600;
     }
     #capture-btn {
       width: 75px;
       height: 75px;
+      flex-shrink: 0;
       border-radius: 50%;
       background-color: #fff;
       border: 5px solid #888;
@@ -79,32 +112,71 @@
 
   <div id="video-container">
     <div id="status">Memuat kamera...</div>
-    <video id="camera" autoplay playsinline></video>
+    <video id="camera" autoplay playsinline muted></video>
   </div>
 
   <div id="controls">
+    <div id="res-toggle">
+      <button id="opt-original" type="button">Resolusi Asli</button>
+      <button id="opt-compress" type="button">Kompres</button>
+    </div>
     <button id="capture-btn" aria-label="Ambil Foto"></button>
   </div>
 
   <canvas id="canvas"></canvas>
 
   <script>
-    // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
+    // URL WEB APP GOOGLE APPS SCRIPT ANDA
     const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwfF83XCcK06BRfU6HtYTpNeSK3RN_Jsdg4dh6ATfj55Jg3g7XRB8r0GsDcD3e7duKi/exec";
+
+    // Pengaturan kompres: sisi terpanjang maksimal & kualitas JPEG
+    const COMPRESS_MAX_SIDE = 1280;
+    const COMPRESS_QUALITY = 0.7;
+    // Pengaturan resolusi asli: kualitas JPEG tinggi
+    const ORIGINAL_QUALITY = 0.95;
 
     const video = document.getElementById('camera');
     const canvas = document.getElementById('canvas');
     const captureBtn = document.getElementById('capture-btn');
     const statusText = document.getElementById('status');
+    const optOriginal = document.getElementById('opt-original');
+    const optCompress = document.getElementById('opt-compress');
 
-    // Mengakses kamera belakang ponsel
+    let mode = 'compress'; // 'original' atau 'compress'
+    let videoTrack = null;
+    let imageCapture = null;
+
+    try {
+      const saved = localStorage.getItem('modeResolusi');
+      if (saved === 'original' || saved === 'compress') mode = saved;
+    } catch (e) {}
+
+    function setMode(m) {
+      mode = m;
+      optOriginal.classList.toggle('active', m === 'original');
+      optCompress.classList.toggle('active', m === 'compress');
+      try { localStorage.setItem('modeResolusi', m); } catch (e) {}
+    }
+    optOriginal.addEventListener('click', () => setMode('original'));
+    optCompress.addEventListener('click', () => setMode('compress'));
+    setMode(mode);
+
+    // Mengakses kamera belakang ponsel (meminta resolusi setinggi mungkin)
     async function startCamera() {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 4096 },
+            height: { ideal: 2160 }
+          },
           audio: false
         });
         video.srcObject = stream;
+        videoTrack = stream.getVideoTracks()[0];
+        if ('ImageCapture' in window) {
+          try { imageCapture = new ImageCapture(videoTrack); } catch (e) { imageCapture = null; }
+        }
       } catch (err) {
         showStatus("Gagal mengakses kamera: " + err.message, 0);
       }
@@ -121,45 +193,70 @@
       }
     }
 
-    // Mengambil foto dan mengirim ke Google Drive
-    captureBtn.addEventListener('click', () => {
+    function blobToDataURL(blob) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(new Error("Gagal membaca gambar"));
+        r.readAsDataURL(blob);
+      });
+    }
+
+    // Gambar frame video ke canvas (hanya di memori, tidak masuk galeri)
+    function frameToDataURL(maxSide, quality) {
+      let w = video.videoWidth;
+      let h = video.videoHeight;
+      if (maxSide && Math.max(w, h) > maxSide) {
+        const scale = maxSide / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    }
+
+    async function takePicture() {
+      if (mode === 'original') {
+        // Coba ambil foto sensor penuh; jika tidak didukung, pakai frame video resolusi penuh
+        if (imageCapture) {
+          try {
+            const blob = await imageCapture.takePhoto();
+            return await blobToDataURL(blob);
+          } catch (e) { /* lanjut ke cadangan */ }
+        }
+        return frameToDataURL(null, ORIGINAL_QUALITY);
+      }
+      return frameToDataURL(COMPRESS_MAX_SIDE, COMPRESS_QUALITY);
+    }
+
+    captureBtn.addEventListener('click', async () => {
       if (SCRIPT_URL.includes("MASUKKAN_WEB_APP")) {
         alert("Harap masukkan URL Google Apps Script terlebih dahulu di dalam kode HTML!");
         return;
       }
 
-      // Efek jepret & kunci tombol sementara
       captureBtn.disabled = true;
-      showStatus("Mengunggah ke Google Drive...", 0);
+      showStatus("Mengunggah ke Google Drive (" + (mode === 'original' ? "resolusi asli" : "kompres") + ")...", 0);
 
-      // Menggambar frame video ke canvas (di memori RAM saja, tidak disimpan ke galeri)
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      // Konversi gambar ke format Base64 JPEG (kualitas 80% agar unggahan cepat)
-      const imageData = canvas.toDataURL('image/jpeg', 0.8);
-
-      // Kirim ke Google Apps Script
-      fetch(SCRIPT_URL, {
-        method: 'POST',
-        body: JSON.stringify({ image: imageData })
-      })
-      .then(response => response.json())
-      .then(result => {
+      try {
+        const imageData = await takePicture();
+        const response = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          body: JSON.stringify({ image: imageData })
+        });
+        const result = await response.json();
         if (result.status === "sukses") {
           showStatus("Berhasil disimpan ke Drive!", 2500);
         } else {
           showStatus("Gagal: " + result.message, 4000);
         }
-      })
-      .catch(error => {
+      } catch (error) {
         showStatus("Koneksi error: " + error.message, 4000);
-      })
-      .finally(() => {
+      } finally {
         captureBtn.disabled = false;
-      });
+      }
     });
 
     // Jalankan kamera saat halaman dibuka

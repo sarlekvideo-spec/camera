@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Kamera Langsung ke Drive</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background-color: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+    #video-container {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #status {
+      position: absolute;
+      top: 20px;
+      background: rgba(0, 0, 0, 0.7);
+      padding: 10px 20px;
+      border-radius: 20px;
+      font-size: 14px;
+      display: none;
+      text-align: center;
+      z-index: 10;
+    }
+    #controls {
+      height: 130px;
+      background-color: #111;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #capture-btn {
+      width: 75px;
+      height: 75px;
+      border-radius: 50%;
+      background-color: #fff;
+      border: 5px solid #888;
+      cursor: pointer;
+      transition: transform 0.1s, background-color 0.2s;
+    }
+    #capture-btn:active {
+      transform: scale(0.9);
+      background-color: #ccc;
+    }
+    #capture-btn:disabled {
+      background-color: #444;
+      border-color: #333;
+      cursor: not-allowed;
+    }
+    canvas {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="video-container">
+    <div id="status">Memuat kamera...</div>
+    <video id="camera" autoplay playsinline></video>
+  </div>
+
+  <div id="controls">
+    <button id="capture-btn" aria-label="Ambil Foto"></button>
+  </div>
+
+  <canvas id="canvas"></canvas>
+
+  <script>
+    // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwfF83XCcK06BRfU6HtYTpNeSK3RN_Jsdg4dh6ATfj55Jg3g7XRB8r0GsDcD3e7duKi/exec";
+
+    const video = document.getElementById('camera');
+    const canvas = document.getElementById('canvas');
+    const captureBtn = document.getElementById('capture-btn');
+    const statusText = document.getElementById('status');
+
+    // Mengakses kamera belakang ponsel
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        video.srcObject = stream;
+      } catch (err) {
+        showStatus("Gagal mengakses kamera: " + err.message, 0);
+      }
+    }
+
+    // Menampilkan pesan status
+    function showStatus(msg, duration = 3000) {
+      statusText.textContent = msg;
+      statusText.style.display = 'block';
+      if (duration > 0) {
+        setTimeout(() => {
+          statusText.style.display = 'none';
+        }, duration);
+      }
+    }
+
+    // Mengambil foto dan mengirim ke Google Drive
+    captureBtn.addEventListener('click', () => {
+      if (SCRIPT_URL.includes("MASUKKAN_WEB_APP")) {
+        alert("Harap masukkan URL Google Apps Script terlebih dahulu di dalam kode HTML!");
+        return;
+      }
+
+      // Efek jepret & kunci tombol sementara
+      captureBtn.disabled = true;
+      showStatus("Mengunggah ke Google Drive...", 0);
+
+      // Menggambar frame video ke canvas (di memori RAM saja, tidak disimpan ke galeri)
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      // Konversi gambar ke format Base64 JPEG (kualitas 80% agar unggahan cepat)
+      const imageData = canvas.toDataURL('image/jpeg', 0.8);
+
+      // Kirim ke Google Apps Script
+      fetch(SCRIPT_URL, {
+        method: 'POST',
+        body: JSON.stringify({ image: imageData })
+      })
+      .then(response => response.json())
+      .then(result => {
+        if (result.status === "sukses") {
+          showStatus("Berhasil disimpan ke Drive!", 2500);
+        } else {
+          showStatus("Gagal: " + result.message, 4000);
+        }
+      })
+      .catch(error => {
+        showStatus("Koneksi error: " + error.message, 4000);
+      })
+      .finally(() => {
+        captureBtn.disabled = false;
+      });
+    });
+
+    // Jalankan kamera saat halaman dibuka
+    startCamera();
+  </script>
+</body>
+</html>
